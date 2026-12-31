@@ -1,0 +1,4 @@
+id = "opencode"
+name = "OpenCode"
+status = "partial"
+summary = "OpenCode CLI with read-only knowledge-base integration"
