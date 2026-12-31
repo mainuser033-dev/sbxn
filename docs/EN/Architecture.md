@@ -1,8 +1,18 @@
-# Architecture Decisions and Open Questions
+# Architecture
+
+[English](./Architecture.md) · [Русский](../RU/Architecture.md)
 
 - Date: 2026-12-30
 - Status: architecture baseline confirmed; implementation is in progress and not complete
 - Scope: `sbxn` integration with the external `knowledge-base` project, agent modules, project tool environments, and history
+
+![sbxn architecture](../images/architecture.svg)
+
+## Overview
+
+`sbxn` is a single Rust host binary that turns a project directory into an isolated Docker sandbox. The host keeps user configuration and build artifacts in the OS state directory, invokes only the Docker CLI at runtime, and drives a layered image chain: base sandbox, selected agent modules, then project tool environment. The project workspace is bind-mounted into the container; agent state is isolated per project and mounted separately. When a knowledge base is bound, it is mounted read-only and agent deployment scripts derive adapter files at container start.
+
+The confirmed decisions below define the architecture contract. Current implementation scope is tracked in [Status](./Status.md); open questions are listed at the end of this page.
 
 ## Confirmed Decisions
 
@@ -39,7 +49,7 @@
 20. **Module mechanics.** The Rust build generates the module registry by scanning agent directories, and the image recipe combines only selected agent fragments. Modules are compiled into the Rust binary and assembled into images statically; dynamic plugins are not used.
 21. **Implementation order.** OpenCode is implemented first. Claude, Codex, and Antigravity are added only after explicit user commands.
 22. **Agent status tracking.** A separate status file, similar to `prompt-recommendations`, records which agents are fully implemented, which are partial with known gaps, and which are planned.
-23. **Documentation.** Documentation lives in `docs/en/` and `docs/ru/`; the guide for adding a new agent is bilingual. The repository README stays in English per the knowledge-base rules.
+23. **Documentation.** Documentation lives in `docs/EN/` and `docs/RU/` with a shared landing page in `docs/README.md`; the guide for adding a new agent is bilingual. The repository README stays in English per the knowledge-base rules.
 
 ### History
 

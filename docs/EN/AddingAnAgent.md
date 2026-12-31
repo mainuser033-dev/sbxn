@@ -1,5 +1,7 @@
 # Adding an Agent Module
 
+[English](./AddingAnAgent.md) · [Русский](../RU/AddingAnAgent.md)
+
 Agent modules are self-contained directories under `agents/<id>/`. The Rust build script scans that directory, validates the manifest, and generates the module registry and selected-agent Dockerfile fragments. Do not edit a shared registry file.
 
 ## Steps
@@ -44,7 +46,7 @@ Agent modules are self-contained directories under `agents/<id>/`. The Rust buil
    bash -n agents/<id>/deploy.sh
    ```
 
-7. Update `docs/en/agents-status.md`, `docs/ru/agents-status.md`, and the agent's documentation/tests. Keep English and Russian docs in sync.
+7. Update [Agents](./Agents.md), [Agents (Russian)](../RU/Agents.md), and the agent's documentation/tests. Keep English and Russian docs in sync.
 
 ## Rules
 
