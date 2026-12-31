@@ -39,7 +39,7 @@ fn main() {
         }
 
         let raw = fs::read_to_string(&manifest_path).expect("read agent manifest");
-        let manifest: toml::Value = raw.parse().expect("parse agent manifest");
+        let manifest: toml::Value = toml::from_str(&raw).expect("parse agent manifest");
         let id = manifest
             .get("id")
             .and_then(|v| v.as_str())
