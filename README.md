@@ -1,5 +1,7 @@
 # sbxn
 
+[![CI](https://github.com/mainuser033-dev/sbxn/actions/workflows/ci.yml/badge.svg)](https://github.com/mainuser033-dev/sbxn/actions/workflows/ci.yml)
+
 `sbxn` manages isolated Docker-based development sandboxes for coding agents on Arch Linux, Windows 11, and macOS. The host CLI is a Rust binary; the runtime contract is the Docker CLI only, and no Docker Compose or host shell is required.
 
 ## Core guarantees
