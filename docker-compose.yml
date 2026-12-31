@@ -1,0 +1,19 @@
+services:
+  sandbox:
+    build: .
+    image: local-agent-sandbox:latest
+    working_dir: /workspace
+    environment:
+      - SBXN_PROJECT_ID=${SBXN_PROJECT_ID:-default}
+    volumes:
+      - ${SBXN_WORKDIR:-.}:/workspace
+      - agent-state:/agent-state
+    env_file:
+      - path: ${SBXN_WORKDIR:-.}/.env
+        required: false
+    stdin_open: true
+    tty: true
+
+volumes:
+  agent-state:
+
