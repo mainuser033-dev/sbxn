@@ -27,6 +27,10 @@ Rust toolchain (stable) is required to build. Docker CLI in `PATH` is required f
 - [Documentation (English)](docs/README.md)
 - [Документация (русский)](docs/RU/README.md)
 
+## Security
+
+Please report vulnerabilities privately according to the [Security Policy](SECURITY.md).
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
