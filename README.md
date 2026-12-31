@@ -49,3 +49,7 @@ The core host CLI, state/binding resolution, mise-based layer generation, finger
 - [Architecture decisions (English)](docs/en/architecture-decisions.md) · [Архитектурные решения (русский)](docs/ru/architecture-decisions.md)
 - [Agent status (English)](docs/en/agents-status.md) · [Статус агентов (русский)](docs/ru/agents-status.md)
 - [Adding an agent (English)](docs/en/adding-an-agent.md) · [Добавление агента (русский)](docs/ru/adding-an-agent.md)
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
