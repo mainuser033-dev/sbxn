@@ -1,19 +1,27 @@
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
 use crate::agents::AgentRegistration;
+use crate::environment::build::BuildSpec;
 use crate::error::{Result, SbxnError};
-use crate::paths;
+
+pub mod build;
+pub mod detect;
+pub mod edit;
+pub mod model;
+pub mod parse;
+pub mod resolve;
+pub mod service;
+pub mod store;
 
 pub const MISE_VERSION: &str = "2026.12.21";
 pub const BASE_IMAGE: &str = "ubuntu:24.04";
 pub const BASE_TAG: &str = "sbxn-base:local";
 pub const AGENTS_TAG: &str = "sbxn-agents:local";
 
-const DEFAULT_BASE_TOML: &str = r#"# Managed by sbxn: base layer (system mise config baked into the base image).
+pub(crate) const DEFAULT_BASE_TOML: &str = r#"# Managed by sbxn: base layer (system mise config baked into the base image).
 # Edit through sbxn tools; changes rebuild the base image.
 
 [tools]
@@ -31,14 +39,14 @@ const DEFAULT_BASE_TOML: &str = r#"# Managed by sbxn: base layer (system mise co
 "apt:procps" = "latest"
 "#;
 
-const DEFAULT_PROFILE_TOML: &str = r#"# Managed by sbxn: user profile layer (global mise config).
+pub(crate) const DEFAULT_PROFILE_TOML: &str = r#"# Managed by sbxn: user profile layer (global mise config).
 # This layer is merged into every project unless overridden by project mise.toml.
 
 [tools]
 "#;
 
-const ENTRYPOINT_SH: &str = include_str!("../assets/entrypoint.sh");
-const LINK_MISE_TOOLS_SH: &str = include_str!("../assets/link-mise-tools.sh");
+const ENTRYPOINT_SH: &str = include_str!("../../assets/entrypoint.sh");
+const LINK_MISE_TOOLS_SH: &str = include_str!("../../assets/link-mise-tools.sh");
 
 pub fn project_tag(project_id: &str) -> String {
     format!("sbxn-project-{project_id}:local")
@@ -75,7 +83,7 @@ fn ensure_file(path: &Path, default_content: &str) -> Result<()> {
         return Ok(());
     }
     if let Some(parent) = path.parent() {
-        paths::ensure_dir(parent)?;
+        crate::paths::ensure_dir(parent)?;
     }
     fs::write(path, default_content)
         .map_err(|e| SbxnError::new(format!("cannot write {}: {e}", path.display())))
@@ -105,14 +113,6 @@ fn read_optional(path: &Path) -> Result<(bool, Vec<u8>)> {
             path.display()
         ))),
     }
-}
-
-fn reset_dir(path: &Path) -> Result<()> {
-    if path.exists() {
-        fs::remove_dir_all(path)
-            .map_err(|e| SbxnError::new(format!("cannot clean {}: {e}", path.display())))?;
-    }
-    paths::ensure_dir(path)
 }
 
 pub fn base_dockerfile() -> String {
@@ -159,15 +159,7 @@ CMD ["sleep", "infinity"]
     )
 }
 
-pub struct ImageBuild {
-    pub dir: PathBuf,
-    pub dockerfile: PathBuf,
-    pub tag: String,
-    pub fingerprint: String,
-}
-
-pub fn prepare_base_build(state_dir: &Path, layers: &LayerFiles) -> Result<ImageBuild> {
-    layers.ensure_defaults()?;
+pub fn prepare_base_build(layers: &LayerFiles) -> Result<BuildSpec> {
     let (_, base_toml) = read_optional(&layers.base)?;
     let dockerfile = base_dockerfile();
     let fingerprint = sha256_hex(&[
@@ -178,20 +170,10 @@ pub fn prepare_base_build(state_dir: &Path, layers: &LayerFiles) -> Result<Image
         LINK_MISE_TOOLS_SH.as_bytes(),
         &base_toml,
     ]);
-
-    let dir = state_dir.join("build").join("base");
-    reset_dir(&dir)?;
-    fs::write(dir.join("Dockerfile"), &dockerfile)?;
-    fs::write(dir.join("base.toml"), &base_toml)?;
-    fs::write(dir.join("entrypoint.sh"), ENTRYPOINT_SH)?;
-    fs::write(dir.join("link-mise-tools.sh"), LINK_MISE_TOOLS_SH)?;
-
-    Ok(ImageBuild {
-        dockerfile: dir.join("Dockerfile"),
-        dir,
-        tag: BASE_TAG.to_string(),
-        fingerprint,
-    })
+    Ok(BuildSpec::new("base", BASE_TAG, fingerprint, dockerfile)
+        .with_file("base.toml", &base_toml)
+        .with_file("entrypoint.sh", ENTRYPOINT_SH)
+        .with_file("link-mise-tools.sh", LINK_MISE_TOOLS_SH))
 }
 
 pub fn agent_dockerfile(selected: &[&'static AgentRegistration]) -> String {
@@ -210,10 +192,9 @@ pub fn agent_dockerfile(selected: &[&'static AgentRegistration]) -> String {
 }
 
 pub fn prepare_agent_build(
-    state_dir: &Path,
     base_fingerprint: &str,
     selected: &[&'static AgentRegistration],
-) -> Result<Option<ImageBuild>> {
+) -> Result<Option<BuildSpec>> {
     if selected.is_empty() {
         return Ok(None);
     }
@@ -221,9 +202,9 @@ pub fn prepare_agent_build(
     let mut hash_parts: Vec<Vec<u8>> = vec![
         b"sbxn-agents-v1".to_vec(),
         base_fingerprint.as_bytes().to_vec(),
+        dockerfile.as_bytes().to_vec(),
     ];
-    let dir = state_dir.join("build").join("agents");
-    reset_dir(&dir)?;
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
 
     for agent in selected {
         let id = agent.info.id;
@@ -232,21 +213,16 @@ pub fn prepare_agent_build(
         hash_parts.push(id.as_bytes().to_vec());
         hash_parts.push(fragment.as_bytes().to_vec());
         hash_parts.push(deploy.as_bytes().to_vec());
-
-        let agent_dir = dir.join("agents").join(id);
-        paths::ensure_dir(&agent_dir)?;
-        fs::write(agent_dir.join("deploy.sh"), deploy)?;
+        files.push((format!("agents/{id}/deploy.sh"), deploy.as_bytes().to_vec()));
     }
     let refs: Vec<&[u8]> = hash_parts.iter().map(|v| v.as_slice()).collect();
     let fingerprint = sha256_hex(&refs);
 
-    fs::write(dir.join("Dockerfile"), &dockerfile)?;
-    Ok(Some(ImageBuild {
-        dockerfile: dir.join("Dockerfile"),
-        dir,
-        tag: AGENTS_TAG.to_string(),
-        fingerprint,
-    }))
+    let mut spec = BuildSpec::new("agents", AGENTS_TAG, fingerprint, dockerfile);
+    for (path, content) in files {
+        spec = spec.with_file(path, content);
+    }
+    Ok(Some(spec))
 }
 
 pub fn project_dockerfile(parent_tag: &str, has_project_files: bool) -> String {
@@ -274,11 +250,10 @@ USER sbxn
 }
 
 pub struct ProjectBuildInfo {
-    pub build: ImageBuild,
+    pub build: BuildSpec,
 }
 
 pub fn prepare_project_build(
-    state_dir: &Path,
     project_id: &str,
     parent_tag: &str,
     parent_fingerprint: &str,
@@ -294,6 +269,7 @@ pub fn prepare_project_build(
     let fingerprint = sha256_hex(&[
         b"sbxn-project-v1",
         parent_fingerprint.as_bytes(),
+        dockerfile.as_bytes(),
         &profile_toml,
         &[has_mise as u8],
         &project_mise,
@@ -303,95 +279,18 @@ pub fn prepare_project_build(
         &project_tool_versions,
     ]);
 
-    let dir = state_dir.join("build").join("project");
-    reset_dir(&dir)?;
-    fs::write(dir.join("Dockerfile"), &dockerfile)?;
-    fs::write(dir.join("profile.toml"), &profile_toml)?;
-    if has_project_files {
-        let project_dir = dir.join("project");
-        paths::ensure_dir(&project_dir)?;
-        if has_mise {
-            fs::write(project_dir.join("mise.toml"), &project_mise)?;
-        }
-        if has_lock {
-            fs::write(project_dir.join("mise.lock"), &project_lock)?;
-        }
-        if has_tool_versions {
-            fs::write(project_dir.join(".tool-versions"), &project_tool_versions)?;
-        }
+    let mut spec = BuildSpec::new("project", project_tag(project_id), fingerprint, dockerfile)
+        .with_file("profile.toml", &profile_toml);
+    if has_mise {
+        spec = spec.with_file("project/mise.toml", &project_mise);
     }
-
-    Ok(ProjectBuildInfo {
-        build: ImageBuild {
-            dockerfile: dir.join("Dockerfile"),
-            dir,
-            tag: project_tag(project_id),
-            fingerprint,
-        },
-    })
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct LayerSummary {
-    pub name: String,
-    pub path: PathBuf,
-    pub exists: bool,
-    pub tools: BTreeMap<String, String>,
-    pub packages: BTreeMap<String, String>,
-}
-
-impl LayerSummary {
-    pub fn is_empty(&self) -> bool {
-        self.tools.is_empty() && self.packages.is_empty()
+    if has_lock {
+        spec = spec.with_file("project/mise.lock", &project_lock);
     }
-}
-
-pub fn summarize_layer(name: &str, path: &Path) -> Result<LayerSummary> {
-    let mut summary = LayerSummary {
-        name: name.to_string(),
-        path: path.to_path_buf(),
-        ..LayerSummary::default()
-    };
-    if !path.is_file() {
-        return Ok(summary);
+    if has_tool_versions {
+        spec = spec.with_file("project/.tool-versions", &project_tool_versions);
     }
-    summary.exists = true;
-    let raw = fs::read_to_string(path)
-        .map_err(|e| SbxnError::new(format!("cannot read {}: {e}", path.display())))?;
-    let value: toml::Value = toml::from_str(&raw)
-        .map_err(|e| SbxnError::new(format!("cannot parse {}: {e}", path.display())))?;
-    if let Some(tools) = value.get("tools").and_then(|v| v.as_table()) {
-        for (key, val) in tools {
-            summary.tools.insert(key.clone(), display_toml_value(val));
-        }
-    }
-    if let Some(packages) = value
-        .get("bootstrap")
-        .and_then(|v| v.get("packages"))
-        .and_then(|v| v.as_table())
-    {
-        for (key, val) in packages {
-            summary
-                .packages
-                .insert(key.clone(), display_toml_value(val));
-        }
-    }
-    Ok(summary)
-}
-
-fn display_toml_value(value: &toml::Value) -> String {
-    match value {
-        toml::Value::String(s) => s.clone(),
-        other => other.to_string(),
-    }
-}
-
-pub fn layer_summaries(layers: &LayerFiles) -> Result<Vec<LayerSummary>> {
-    Ok(vec![
-        summarize_layer("base", &layers.base)?,
-        summarize_layer("profile", &layers.profile)?,
-        summarize_layer("project", &layers.project_mise)?,
-    ])
+    Ok(ProjectBuildInfo { build: spec })
 }
 
 #[cfg(test)]
@@ -411,27 +310,27 @@ mod tests {
         let state = temp_state("fp");
         let workspace = state.join("ws");
         fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(state.join("tools")).unwrap();
         let layers = LayerFiles::new(&state, &workspace);
-        layers.ensure_defaults().unwrap();
-        let first = prepare_project_build(&state, "pid", BASE_TAG, "parent", &layers)
+        let first = prepare_project_build("pid", BASE_TAG, "parent", &layers)
             .unwrap()
             .build
             .fingerprint;
-        let second = prepare_project_build(&state, "pid", BASE_TAG, "parent", &layers)
+        let second = prepare_project_build("pid", BASE_TAG, "parent", &layers)
             .unwrap()
             .build
             .fingerprint;
         assert_eq!(first, second);
 
         fs::write(workspace.join("mise.toml"), "[tools]\nnode = \"24\"\n").unwrap();
-        let third = prepare_project_build(&state, "pid", BASE_TAG, "parent", &layers)
+        let third = prepare_project_build("pid", BASE_TAG, "parent", &layers)
             .unwrap()
             .build
             .fingerprint;
         assert_ne!(first, third);
 
         fs::write(&layers.profile, "[tools]\npython = \"3.13\"\n").unwrap();
-        let fourth = prepare_project_build(&state, "pid", BASE_TAG, "parent", &layers)
+        let fourth = prepare_project_build("pid", BASE_TAG, "parent", &layers)
             .unwrap()
             .build
             .fingerprint;
@@ -450,23 +349,5 @@ mod tests {
         assert!(project_dockerfile(BASE_TAG, false)
             .find("COPY project/")
             .is_none());
-    }
-
-    #[test]
-    fn layer_summary_reads_tools_and_packages() {
-        let state = temp_state("summary");
-        let path = state.join("mise.toml");
-        fs::write(
-            &path,
-            "[tools]\nnode = \"24\"\n[bootstrap.packages]\n\"apt:git\" = \"latest\"\n",
-        )
-        .unwrap();
-        let summary = summarize_layer("project", &path).unwrap();
-        assert_eq!(summary.tools.get("node").map(String::as_str), Some("24"));
-        assert_eq!(
-            summary.packages.get("apt:git").map(String::as_str),
-            Some("latest")
-        );
-        let _ = fs::remove_dir_all(&state);
     }
 }
