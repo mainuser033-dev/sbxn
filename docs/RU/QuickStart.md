@@ -5,7 +5,7 @@
 ## Требования
 
 - Тулчейн Rust (stable) для сборки `sbxn`.
-- Docker CLI в `PATH` для `sbxn up`, `sbxn` и pass-through команд. `connect`, `disconnect`, `status`, `agents` и `tools` работают без Docker.
+- Docker CLI в `PATH` для `sbxn up`, `sbxn down`, `sbxn` и pass-through команд. `connect`, `disconnect`, `status`, `agents` и `tools` работают без Docker.
 - Каталог базы знаний необязателен. Для `sbxn connect` он должен содержать `agent-memory/00-core.md`.
 
 ## Сборка
@@ -66,6 +66,20 @@ sbxn git status
 ```
 
 При первом запуске собираются базовый образ, образ выбранных агентов и образ проекта, если их отпечатки отсутствуют или устарели.
+
+Запустите отдельный экземпляр контейнера с тем же workspace и состоянием агентов:
+
+```sh
+sbxn -i second
+sbxn up -i second
+```
+
+Удалите один экземпляр или все контейнеры проекта, не затрагивая файлы workspace и состояние агентов:
+
+```sh
+sbxn down -i second
+sbxn down --all
+```
 
 ## Далее
 

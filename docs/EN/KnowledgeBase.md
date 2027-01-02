@@ -35,7 +35,7 @@ sbxn disconnect --default        # clear the user default
 
 ## Mount and container contract
 
-When a knowledge base resolves for the project, reconcile checks that the path still exists and starts the container with:
+When a knowledge base resolves for the project, reconcile checks that the path still exists and starts the instance container with:
 
 - source knowledge base mounted read-only at `/opt/sbxn/kb`;
 - `SBXN_KB_ENABLED=1`;
@@ -57,7 +57,7 @@ The adapter contract is:
 - install skills as flat links and skip conflicting paths;
 - never store or log secrets.
 
-Provider-specific paths and precedence follow the knowledge-base instructions and verified provider recommendations. See [Agents](./Agents.md) for the OpenCode adapter.
+Provider-specific paths and precedence follow the knowledge-base instructions and verified provider recommendations. See [Agents](./Agents.md) for the OpenCode, Claude Code, Codex, and Antigravity adapters.
 
 ## Boundaries
 

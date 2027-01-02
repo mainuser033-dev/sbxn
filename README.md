@@ -6,11 +6,11 @@
 
 ## Core guarantees
 
-- **Host isolation.** The host stays clean: projects are mounted into a container, while configuration and build artifacts live in the OS state directory.
+- **Host isolation.** The host stays clean: projects are mounted into containers, while configuration, tool layers, and per-project agent state live in the OS state directory; build contexts use the OS temporary directory.
 - **Opt-in agents.** Agent modules are independent directories and none are installed by default; select them in a global profile with `sbxn agents set <id>`.
 - **Read-only knowledge base.** An external knowledge base is bind-mounted read-only; `sbxn connect <path>` enables it and derived adapter files are deployed automatically at container start.
 - **Reproducible tooling.** mise manages base, profile, and project tool layers, and fingerprints drive incremental image builds.
-- **Single lifecycle.** `sbxn up` reconciles images and the container; `sbxn` reconciles and opens a shell or runs a pass-through command.
+- **Disposable instances.** One project can run several independent containers with `-i <name>` sharing the same workspace and agent state; `sbxn down` removes only containers, and `sbxn up`/`sbxn` reconcile the selected instance.
 
 ## Quick start
 
@@ -22,7 +22,7 @@ cargo build
 ./target/debug/sbxn
 ```
 
-Rust toolchain (stable) is required to build. Docker CLI in `PATH` is required for `up`, `sbxn`, and pass-through commands; `connect`, `disconnect`, `status`, `agents`, and `tools` work without Docker.
+Rust toolchain (stable) is required to build. Docker CLI in `PATH` is required for `up`, `down`, `sbxn`, and pass-through commands; `connect`, `disconnect`, `status`, `agents`, and `tools` work without Docker.
 
 ## Documentation
 

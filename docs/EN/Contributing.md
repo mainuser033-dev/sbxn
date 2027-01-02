@@ -33,6 +33,9 @@ bash -n entrypoint.sh
 bash -n assets/entrypoint.sh
 bash -n assets/link-mise-tools.sh
 bash -n agents/opencode/deploy.sh
+bash -n agents/claude/deploy.sh
+bash -n agents/codex/deploy.sh
+bash -n agents/antigravity/deploy.sh
 ```
 
 Docker-based manual checks are recommended when changing reconciliation, image generation, or container mounts.

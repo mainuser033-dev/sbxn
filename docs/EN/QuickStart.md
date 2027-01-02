@@ -5,7 +5,7 @@
 ## Requirements
 
 - Rust toolchain (stable) to build `sbxn`.
-- Docker CLI available in `PATH` for `sbxn up`, `sbxn`, and pass-through commands. `connect`, `disconnect`, `status`, `agents`, and `tools` work without Docker.
+- Docker CLI available in `PATH` for `sbxn up`, `sbxn down`, `sbxn`, and pass-through commands. `connect`, `disconnect`, `status`, `agents`, and `tools` work without Docker.
 - A knowledge base directory is optional. For `sbxn connect`, it must contain `agent-memory/00-core.md`.
 
 ## Build
@@ -66,6 +66,20 @@ sbxn git status
 ```
 
 The first run builds the base image, the selected agent image, and the project image when their fingerprints are missing or stale.
+
+Run a separate container instance sharing the same workspace and agent state:
+
+```sh
+sbxn -i second
+sbxn up -i second
+```
+
+Remove one instance or every container of the project without touching workspace files or agent state:
+
+```sh
+sbxn down -i second
+sbxn down --all
+```
 
 ## Next steps
 

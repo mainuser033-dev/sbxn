@@ -14,15 +14,17 @@
 build.rs                  generates the agent registry from agents/*/agent.toml
 src/
 ├── main.rs               CLI parsing, command dispatch, status output
-├── config.rs             state config, bindings, knowledge-base validation
-├── paths.rs              state directory and stable project IDs
-├── environment.rs        mise layers, fingerprints, generated Dockerfiles
-├── docker.rs             Docker CLI wrapper
-├── reconcile.rs          image/container reconciliation and exec
+├── config.rs             state config, bindings, locked atomic updates
+├── paths.rs              state directory, stable project IDs, file locks
+├── environment/          tool model, parsing, resolver, edits, state, stateless detection, temp build contexts
+├── tools/                `sbxn tools` CLI handlers and interactive manager
+├── docker.rs             Docker CLI wrapper, state probing, build/container commands
+├── reconcile.rs          instance-aware image/container reconciliation, down, and exec
 ├── error.rs              error type
 └── agents/               agent module trait and generated registry
 agents/<id>/              self-contained agent modules
 assets/                   entrypoint and mise link helper embedded into images
+tests/                    CLI integration tests
 docs/EN/, docs/RU/        mirrored documentation
 docs/images/              shared diagrams
 Dockerfile, entrypoint.sh standalone image and project-state entrypoint
@@ -50,9 +52,12 @@ bash -n entrypoint.sh
 bash -n assets/entrypoint.sh
 bash -n assets/link-mise-tools.sh
 bash -n agents/opencode/deploy.sh
+bash -n agents/claude/deploy.sh
+bash -n agents/codex/deploy.sh
+bash -n agents/antigravity/deploy.sh
 ```
 
-Docker reconciliation requires a working Docker CLI; unit tests do not require Docker.
+Docker reconciliation requires a working Docker CLI and Engine; unit and CLI tests do not require Docker (Docker tests use fake CLI scripts in temporary `PATH` directories). The test suite covers instance creation, reuse/start/recreate behavior, `down` targeting, read-only state guarantees, stale config compatibility, locked config updates, build-context cleanup, and warnings for malformed detection files. A real Docker Engine control run remains a manual release check.
 
 ## Documentation rules
 
@@ -68,9 +73,11 @@ Docker reconciliation requires a working Docker CLI; unit tests do not require D
 1. Keep the host CLI free of Bash/PowerShell runtime dependencies; shell scripts stay inside the Linux container.
 2. Do not add provider credentials or secrets to manifests, scripts, images, or tests.
 3. Keep knowledge-base integration read-only and adapter cleanup idempotent.
-4. Add or update tests for behavior changes.
-5. Update both documentation languages and `docs/EN/Status.md` / `docs/RU/Status.md` when scope changes.
-6. Use concise English imperative commit subjects, one logical change per commit, and do not end commit messages with a period.
+4. Keep `status`, `agents list`, and `tools list` read-only: no state writes, no workspace writes, and no prompts.
+5. Keep persistent state minimal; store container instances in Docker labels and build contexts in the OS temporary directory, not under the state directory.
+6. Add or update tests for behavior changes.
+7. Update both documentation languages and `docs/EN/Status.md` / `docs/RU/Status.md` when scope changes.
+8. Use concise English imperative commit subjects, one logical change per commit, and do not end commit messages with a period.
 
 ## Related pages
 

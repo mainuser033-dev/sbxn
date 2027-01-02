@@ -8,11 +8,11 @@
 
 ## Core guarantees
 
-- **Host isolation.** Project files are bind-mounted into a container; bindings, tool layers, build artifacts, and agent state live in the OS state directory, never in the project repository.
+- **Host isolation.** Project files are bind-mounted into containers; bindings, tool layers, and per-project agent state live in the OS state directory, never in the project repository; build contexts use the OS temporary directory.
 - **Modular opt-in agents.** Agents are self-contained modules under `agents/<id>/`, registered at build time. None are installed by default; only the selected agents are assembled into the sandbox.
 - **Read-only knowledge base.** The knowledge base is an external project mounted read-only. When connected, derived adapter files are generated automatically at container start and removed cleanly when disabled.
 - **Reproducible tooling.** Tool provisioning is delegated to mise through base, user profile, and project layers. Fingerprints rebuild only stale images in the `base -> agents -> project` chain.
-- **One lifecycle.** `sbxn connect` validates and stores a binding without building; `sbxn up` reconciles; `sbxn` reconciles and attaches a shell or passes a command through.
+- **Disposable instances.** A project can run several containers with `-i <name>` sharing the workspace and agent state. `sbxn up` and `sbxn` reconcile only the selected instance; `sbxn down` removes only containers (one instance or `--all`), never project files or agent state.
 - **Cross-platform host.** The host CLI is Rust on Arch Linux, Windows 11, and macOS; shell scripts stay inside the Linux container.
 
 ## Lifecycle
