@@ -1,6 +1,8 @@
 use std::env;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
+
+use fs4::FileExt;
 
 use crate::error::{Result, SbxnError};
 
@@ -88,4 +90,30 @@ pub fn project_id(workspace: &Path) -> String {
 pub fn ensure_dir(path: &Path) -> Result<()> {
     fs::create_dir_all(path)
         .map_err(|e| SbxnError::new(format!("cannot create {}: {e}", path.display())))
+}
+
+pub struct FileLock {
+    file: File,
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.file);
+    }
+}
+
+pub fn lock_file(path: &Path) -> Result<FileLock> {
+    if let Some(parent) = path.parent() {
+        ensure_dir(parent)?;
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|error| SbxnError::new(format!("cannot open lock {}: {error}", path.display())))?;
+    FileExt::lock(&file)
+        .map_err(|error| SbxnError::new(format!("cannot lock {}: {error}", path.display())))?;
+    Ok(FileLock { file })
 }

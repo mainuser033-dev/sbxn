@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, SbxnError};
 use crate::paths;
+
+static CONFIG_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
@@ -20,8 +23,6 @@ pub enum KbBinding {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProjectConfig {
-    #[serde(default)]
-    pub workspace: Option<PathBuf>,
     #[serde(default)]
     pub kb: KbBinding,
 }
@@ -76,19 +77,40 @@ impl Config {
     pub fn save(&self, state_dir: &Path) -> Result<()> {
         paths::ensure_dir(state_dir)?;
         let path = state_dir.join("config.json");
-        let tmp = state_dir.join("config.json.tmp");
+        let counter = CONFIG_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = state_dir.join(format!(".config.json.{}-{counter}.tmp", std::process::id()));
         let raw = serde_json::to_string_pretty(self)?;
-        fs::write(&tmp, format!("{raw}\n"))
-            .map_err(|e| SbxnError::new(format!("cannot write {}: {e}", tmp.display())))?;
-        fs::rename(&tmp, &path)
-            .map_err(|e| SbxnError::new(format!("cannot replace {}: {e}", path.display())))?;
+        if let Err(error) = fs::write(&tmp, format!("{raw}\n")) {
+            let _ = fs::remove_file(&tmp);
+            return Err(SbxnError::new(format!(
+                "cannot write {}: {error}",
+                tmp.display()
+            )));
+        }
+        if let Err(error) = fs::rename(&tmp, &path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(SbxnError::new(format!(
+                "cannot replace {}: {error}",
+                path.display()
+            )));
+        }
         Ok(())
     }
 
-    pub fn project_mut(&mut self, project_id: &str, workspace: &Path) -> &mut ProjectConfig {
-        let entry = self.projects.entry(project_id.to_string()).or_default();
-        entry.workspace = Some(workspace.to_path_buf());
-        entry
+    pub fn update<F>(state_dir: &Path, mutate: F) -> Result<Self>
+    where
+        F: FnOnce(&mut Self) -> Result<()>,
+    {
+        let lock_path = state_dir.join("run").join("locks").join("config.lock");
+        let _lock = paths::lock_file(&lock_path)?;
+        let mut config = Self::load(state_dir)?;
+        mutate(&mut config)?;
+        config.save(state_dir)?;
+        Ok(config)
+    }
+
+    pub fn project_mut(&mut self, project_id: &str) -> &mut ProjectConfig {
+        self.projects.entry(project_id.to_string()).or_default()
     }
 
     pub fn project(&self, project_id: &str) -> Option<&ProjectConfig> {
@@ -133,7 +155,11 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("sbxn-cfg-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "sbxn-cfg-{name}-{}-{}",
+            std::process::id(),
+            CONFIG_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -147,9 +173,9 @@ mod tests {
             ..Config::default()
         };
         assert_eq!(config.resolve_kb("p1"), Some(PathBuf::from("/kb/default")));
-        config.project_mut("p1", Path::new("/work/p1")).kb = KbBinding::Disabled;
+        config.project_mut("p1").kb = KbBinding::Disabled;
         assert_eq!(config.resolve_kb("p1"), None);
-        config.project_mut("p1", Path::new("/work/p1")).kb = KbBinding::Bound {
+        config.project_mut("p1").kb = KbBinding::Bound {
             path: PathBuf::from("/kb/project"),
         };
         assert_eq!(config.resolve_kb("p1"), Some(PathBuf::from("/kb/project")));
@@ -158,6 +184,67 @@ mod tests {
         assert_eq!(loaded.kb_default, config.kb_default);
         assert_eq!(loaded.resolve_kb("p1"), Some(PathBuf::from("/kb/project")));
         assert_eq!(loaded.resolve_kb("p2"), Some(PathBuf::from("/kb/default")));
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn save_ignores_legacy_fields_and_leaves_no_temp_files() {
+        let state = temp_dir("legacy");
+        fs::write(
+            state.join("config.json"),
+            r#"{"version":1,"manifest_detection":false,"projects":{"p1":{"workspace":"/old","kb":{"mode":"disabled"}}}}"#,
+        )
+        .unwrap();
+        let loaded = Config::load(&state).unwrap();
+        assert!(matches!(
+            loaded.project("p1").map(|p| &p.kb),
+            Some(KbBinding::Disabled)
+        ));
+        loaded.save(&state).unwrap();
+        let files: Vec<String> = fs::read_dir(&state)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(files, vec!["config.json".to_string()]);
+        let saved = fs::read_to_string(state.join("config.json")).unwrap();
+        assert!(!saved.contains("workspace"));
+        assert!(!saved.contains("manifest_detection"));
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn update_serializes_read_modify_write() {
+        let state = temp_dir("update");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for key in ["thread-a", "thread-b"] {
+            let state = state.clone();
+            let barrier = std::sync::Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                Config::update(&state, |config| {
+                    config.project_mut(key).kb = KbBinding::Disabled;
+                    Ok(())
+                })
+                .unwrap();
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let config = Config::load(&state).unwrap();
+        assert!(config.projects.contains_key("thread-a"));
+        assert!(config.projects.contains_key("thread-b"));
+        let files: Vec<String> = fs::read_dir(&state)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(files.contains(&"config.json".to_string()), "{files:?}");
+        assert!(
+            !files.iter().any(|name| name.ends_with(".tmp")),
+            "{files:?}"
+        );
+        assert!(state.join("run/locks/config.lock").is_file());
         let _ = fs::remove_dir_all(&state);
     }
 

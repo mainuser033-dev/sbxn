@@ -14,21 +14,23 @@ pub struct ProjectContext {
     pub workspace: PathBuf,
     pub state_dir: PathBuf,
     pub project_id: String,
+    pub instance: String,
     pub config: Config,
     pub layers: LayerFiles,
     pub kb: Option<PathBuf>,
 }
 
 impl ProjectContext {
-    pub fn load() -> Result<Self> {
+    pub fn load(instance: Option<&str>) -> Result<Self> {
         let cwd = std::env::current_dir()?;
         let workspace = paths::canonical_workspace(&cwd)?;
-        Self::load_for_workspace(workspace)
+        Self::load_for_workspace(workspace, instance)
     }
 
-    pub fn load_for_workspace(workspace: PathBuf) -> Result<Self> {
+    pub fn load_for_workspace(workspace: PathBuf, instance: Option<&str>) -> Result<Self> {
         let state_dir = paths::state_dir()?;
         let project_id = paths::project_id(&workspace);
+        let instance = resolve_instance(instance)?;
         let config = Config::load(&state_dir)?;
         let layers = LayerFiles::new(&state_dir, &workspace);
         let kb = config.resolve_kb(&project_id);
@@ -36,21 +38,31 @@ impl ProjectContext {
             workspace,
             state_dir,
             project_id,
+            instance,
             config,
             layers,
             kb,
         })
     }
 
+    pub fn project_state_dir(&self) -> PathBuf {
+        self.state_dir.join("projects").join(&self.project_id)
+    }
+
     pub fn agent_state_dir(&self) -> PathBuf {
-        self.state_dir
-            .join("projects")
-            .join(&self.project_id)
-            .join("agent-state")
+        self.project_state_dir().join("agent-state")
+    }
+
+    pub fn instance_lock_path(&self) -> PathBuf {
+        instance_lock_path(&self.state_dir, &self.project_id, &self.instance)
     }
 
     pub fn container_name(&self) -> String {
-        format!("sbxn-{}", self.project_id)
+        if self.instance == "default" {
+            format!("sbxn-{}", self.project_id)
+        } else {
+            format!("sbxn-{}-{}", self.project_id, self.instance)
+        }
     }
 
     pub fn selected_agents(&self) -> Result<Vec<&'static agents::AgentRegistration>> {
@@ -74,6 +86,44 @@ impl ProjectContext {
     }
 }
 
+pub fn resolve_instance(arg: Option<&str>) -> Result<String> {
+    let value = arg
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var("SBXN_INSTANCE")
+                .ok()
+                .filter(|value| !value.is_empty())
+        })
+        .unwrap_or_else(|| "default".to_string());
+    validate_instance_name(&value)?;
+    Ok(value)
+}
+
+pub fn validate_instance_name(name: &str) -> Result<()> {
+    let valid = !name.is_empty()
+        && name.len() <= 32
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        && name.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+        });
+    if !valid {
+        return Err(SbxnError::new(format!(
+            "invalid instance name '{name}': use 1-32 lowercase letters, digits, '_' or '-', starting with a letter or digit"
+        )));
+    }
+    Ok(())
+}
+
+fn instance_lock_path(state_dir: &Path, project_id: &str, instance: &str) -> PathBuf {
+    state_dir
+        .join("run")
+        .join("locks")
+        .join(format!("container-{project_id}-{instance}.lock"))
+}
+
 #[derive(Debug)]
 pub struct Reconciled {
     pub project_image: String,
@@ -85,10 +135,29 @@ fn needs_build(tag: &str, fingerprint: &str) -> Result<bool> {
     Ok(docker::image_fingerprint(tag)?.as_deref() != Some(fingerprint))
 }
 
+fn ensure_image(state_dir: &Path, spec: &environment::build::BuildSpec) -> Result<()> {
+    let _lock = environment::build::lock_tag(state_dir, &spec.tag)?;
+    if !needs_build(&spec.tag, &spec.fingerprint)? {
+        return Ok(());
+    }
+    match spec.kind {
+        "base" => println!("sbxn: building base image {}", spec.tag),
+        "agents" => println!("sbxn: building agent image {}", spec.tag),
+        "project" => println!("sbxn: building project image {}", spec.tag),
+        other => println!("sbxn: building {other} image {}", spec.tag),
+    }
+    let context = environment::build::BuildContext::materialize(spec)?;
+    docker::build_image(
+        context.dir(),
+        context.dockerfile(),
+        &spec.tag,
+        &spec.fingerprint,
+    )
+}
+
 pub fn reconcile(ctx: &ProjectContext) -> Result<Reconciled> {
-    docker::ensure_available()?;
-    paths::ensure_dir(&ctx.state_dir)?;
-    paths::ensure_dir(&ctx.workspace)?;
+    docker::ensure_engine()?;
+    environment::build::cleanup_stale_contexts()?;
 
     if let Some(kb) = &ctx.kb {
         if !kb.is_dir() {
@@ -101,62 +170,34 @@ pub fn reconcile(ctx: &ProjectContext) -> Result<Reconciled> {
 
     let agent_state = ctx.agent_state_dir();
     paths::ensure_dir(&agent_state)?;
+    ctx.layers.ensure_defaults()?;
 
     let selected = ctx.selected_agents()?;
 
     // 1. Base image: fixed sandbox bootstrap plus base mise layer.
-    let base_build = environment::prepare_base_build(&ctx.state_dir, &ctx.layers)?;
-    if needs_build(&base_build.tag, &base_build.fingerprint)? {
-        println!("sbxn: building base image {}", base_build.tag);
-        docker::build_image(
-            &base_build.dir,
-            &base_build.dockerfile,
-            &base_build.tag,
-            &base_build.fingerprint,
-            "base",
-        )?;
-    }
+    let base_build = environment::prepare_base_build(&ctx.layers)?;
+    ensure_image(&ctx.state_dir, &base_build)?;
 
     // 2. Agent image: only selected agent modules.
     let (parent_tag, parent_fingerprint) =
-        match environment::prepare_agent_build(&ctx.state_dir, &base_build.fingerprint, &selected)?
-        {
+        match environment::prepare_agent_build(&base_build.fingerprint, &selected)? {
             Some(agent_build) => {
-                if needs_build(&agent_build.tag, &agent_build.fingerprint)? {
-                    println!("sbxn: building agent image {}", agent_build.tag);
-                    docker::build_image(
-                        &agent_build.dir,
-                        &agent_build.dockerfile,
-                        &agent_build.tag,
-                        &agent_build.fingerprint,
-                        "agents",
-                    )?;
-                }
-                (agent_build.tag, agent_build.fingerprint)
+                ensure_image(&ctx.state_dir, &agent_build)?;
+                (agent_build.tag.clone(), agent_build.fingerprint.clone())
             }
             None => (base_build.tag.clone(), base_build.fingerprint.clone()),
         };
 
     // 3. Project layer: profile + project mise files merged by mise.
     let project_build = environment::prepare_project_build(
-        &ctx.state_dir,
         &ctx.project_id,
         &parent_tag,
         &parent_fingerprint,
         &ctx.layers,
     )?;
+    ensure_image(&ctx.state_dir, &project_build.build)?;
     let project_tag = project_build.build.tag.clone();
     let project_fingerprint = project_build.build.fingerprint.clone();
-    if needs_build(&project_tag, &project_fingerprint)? {
-        println!("sbxn: building project image {project_tag}");
-        docker::build_image(
-            &project_build.build.dir,
-            &project_build.build.dockerfile,
-            &project_tag,
-            &project_fingerprint,
-            "project",
-        )?;
-    }
 
     // 4. Container lifecycle.
     let container = ensure_container(ctx, &project_tag, &project_fingerprint, &agent_state)?;
@@ -179,12 +220,13 @@ fn container_signature(
         .unwrap_or_default();
     let uid_text = uid_gid.map(|(u, g)| format!("{u}:{g}")).unwrap_or_default();
     environment::sha256_hex(&[
-        b"sbxn-container-v1",
+        b"sbxn-container-v2",
         image_fingerprint.as_bytes(),
         ctx.workspace.to_string_lossy().as_bytes(),
         kb_text.as_bytes(),
         uid_text.as_bytes(),
         ctx.project_id.as_bytes(),
+        ctx.instance.as_bytes(),
     ])
 }
 
@@ -207,6 +249,7 @@ fn ensure_container(
     image_fingerprint: &str,
     agent_state: &Path,
 ) -> Result<String> {
+    let _lock = paths::lock_file(&ctx.instance_lock_path())?;
     let name = ctx.container_name();
     let uid_gid = host_uid_gid(&ctx.workspace)?;
     let signature = container_signature(ctx, image_fingerprint, ctx.kb.as_deref(), uid_gid);
@@ -229,10 +272,14 @@ fn ensure_container(
         name.clone().into(),
         "--hostname".into(),
         name.clone().into(),
+        "--restart".into(),
+        "unless-stopped".into(),
         "--label".into(),
         format!("sbxn.signature={signature}").into(),
         "--label".into(),
         format!("sbxn.project={}", ctx.project_id).into(),
+        "--label".into(),
+        format!("sbxn.instance={}", ctx.instance).into(),
         "--workdir".into(),
         "/workspace".into(),
     ];
@@ -317,6 +364,31 @@ fn ensure_container(
         )));
     }
     Ok(name)
+}
+
+pub fn down_instance(ctx: &ProjectContext) -> Result<String> {
+    docker::ensure_engine()?;
+    let name = ctx.container_name();
+    let _lock = paths::lock_file(&ctx.instance_lock_path())?;
+    docker::remove_container(&name)?;
+    Ok(name)
+}
+
+pub fn down_all(ctx: &ProjectContext) -> Result<Vec<String>> {
+    docker::ensure_engine()?;
+    let containers = docker::project_containers(&ctx.project_id)?;
+    let mut removed = Vec::new();
+    for container in containers {
+        let instance = container.instance.as_deref().unwrap_or("default");
+        let _lock = paths::lock_file(&instance_lock_path(
+            &ctx.state_dir,
+            &ctx.project_id,
+            instance,
+        ))?;
+        docker::remove_container(&container.name)?;
+        removed.push(container.name);
+    }
+    Ok(removed)
 }
 
 pub fn exec_in_container(container: &str, command: Option<&[String]>) -> Result<i32> {
