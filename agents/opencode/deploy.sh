@@ -68,10 +68,7 @@ TMP_FILE="${AGENTS_FILE}.sbxn-tmp"
     printf 'Personal memory. Topic directory: `%s/agent-memory/`. Read topics on triggers from the core.\n\n' "$KB_DIR"
     cat "$CORE_FILE"
     printf '\n%s\n' "$END_MARKER"
-    if [ -s "$USER_CONTENT_FILE" ]; then
-        printf '\n'
-        cat "$USER_CONTENT_FILE"
-    fi
+    cat "$USER_CONTENT_FILE"
 } > "$TMP_FILE"
 mv "$TMP_FILE" "$AGENTS_FILE"
 rm -f "$USER_CONTENT_FILE"
@@ -97,7 +94,7 @@ while IFS= read -r skill_file; do
     else
         ln -s "$skill_dir" "$link"
     fi
-done < <(find "${KB_DIR}/agent-skills" -mindepth 2 -maxdepth 2 -type f -name SKILL.md | sort)
+done < <(find "${KB_DIR}/agent-skills" -mindepth 2 -maxdepth 3 -type f -name SKILL.md | sort)
 
 for link in "$SKILLS_DIR"/*; do
     [ -L "$link" ] || continue

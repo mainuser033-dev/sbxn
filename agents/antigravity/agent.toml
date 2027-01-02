@@ -1,0 +1,4 @@
+id = "antigravity"
+name = "Antigravity"
+status = "partial"
+summary = "Antigravity CLI with read-only knowledge-base integration"

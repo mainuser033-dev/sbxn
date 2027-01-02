@@ -58,10 +58,19 @@ mod tests {
 
     #[test]
     fn generated_registry_contains_known_modules() {
-        let opencode = find("opencode").expect("opencode module is generated");
-        assert_eq!(opencode.info.name, "OpenCode");
-        assert!(!opencode.module.install_dockerfile().is_empty());
-        assert!(!opencode.module.deploy_script().is_empty());
-        assert!(all().iter().any(|a| a.info.id == "opencode"));
+        let expected = [
+            ("opencode", "OpenCode"),
+            ("claude", "Claude Code"),
+            ("codex", "Codex"),
+            ("antigravity", "Antigravity"),
+        ];
+        for (id, name) in expected {
+            let agent = find(id).unwrap_or_else(|| panic!("{id} module is generated"));
+            assert_eq!(agent.info.name, name);
+            assert_ne!(agent.info.status, AgentStatus::Planned);
+            assert!(!agent.module.install_dockerfile().is_empty());
+            assert!(!agent.module.deploy_script().is_empty());
+            assert!(all().iter().any(|a| a.info.id == id));
+        }
     }
 }

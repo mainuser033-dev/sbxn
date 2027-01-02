@@ -1,0 +1,4 @@
+id = "codex"
+name = "Codex"
+status = "partial"
+summary = "Codex CLI with read-only knowledge-base integration"

@@ -1,0 +1,4 @@
+id = "claude"
+name = "Claude Code"
+status = "partial"
+summary = "Claude Code CLI with read-only knowledge-base integration"
